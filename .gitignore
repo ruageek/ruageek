@@ -106,35 +106,8 @@ http-client.private.env.json
 
 *.log
 
-# virtual machine crash logs, see https://www.java.com/en/download/help/error_hotspot.xml
+# virtual machine crash logs, see http://www.java.com/en/download/help/error_hotspot.xml
 hs_err_pid*
-
-# AWS
-.aws/
-
-# Git
-.git-credentials
-
-# Docker
-.docker/
-
-# SSH
-.ssh/
-*.pem
-*.key
-*.pub
-id_rsa
-id_rsa.pub
-id_dsa
-id_ecdsa
-id_ed25519
-*.cert
-*.csr
-
-# PGP / GPG
-*.asc
-*.gpg
-*.pgp
 
 # =========================
 # Operating System Files
@@ -197,6 +170,78 @@ $RECYCLE.BIN/
 
 # Windows shortcuts
 *.lnk
+
+# Infrastructure
+# =========================
+
+# AWS
+.aws/
+aws_credentials.json
+aws_config.json
+
+# Azure
+.azure/
+azureProfile.json
+accessTokens.json
+azure.json
+
+# GCP
+.gcloud/
+.google-cloud/
+application_default_credentials.json
+service-account.json
+*.serviceAccount.json
+*.gcp.json
+.gcp/
+.firebase/
+firebase.json
+.firebaserc
+serviceAccountKey.json
+
+# IBM Cloud / DigitalOcean / Oracle
+.ibmcloud/
+.bluemix/
+.doctl/
+.oci/
+cloud_config.json
+
+# NPM
+npm-debug.log
+.npmrc
+
+# PIP
+.pypirc
+
+# Docker
+.docker/
+.dockerignore
+
+# Git
+.git-credentials
+
+# Kubernetes
+.kube/
+
+# SSH
+.ssh/
+*.pem
+*.key
+*.pub
+id_rsa
+id_rsa.pub
+id_dsa
+id_ecdsa
+id_ed25519
+*.cert
+*.csr
+
+# PGP / GPG
+*.asc
+*.gpg
+*.pgp
+
+# Remote Desktop
+*.rdp
 
 # SARIF files
 *.sarif
