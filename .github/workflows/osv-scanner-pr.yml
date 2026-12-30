@@ -30,39 +30,94 @@ jobs:
       actions: read
     uses: "google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@b063649de1d90608953d3544d68935524358a428" # v2.8.1
     with:
-      export-results: true
       fail-on-vuln: false
   check:
     runs-on: ubuntu-latest
     needs: osv-scanner-pr
     steps:
+      # The results are read from the uploaded artifacts rather than from the
+      # reusable workflow's job outputs: a large output passed to a step via
+      # env (or inline) exceeds the kernel's per-string exec limit and the
+      # runner fails to start bash with "Argument list too long".
+      - name: Download OSV scan results
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: "*-json-results"
+          merge-multiple: true
+          path: ${{ runner.temp }}/osv
       - name: Check OSV scan results
         shell: bash
-        env:
-          # Passed through the environment rather than interpolated into the
-          # script body. The runner injects these out-of-band, so the scanner
-          # JSON can never break out of the surrounding shell context no matter
-          # what it contains or how large it is.
-          NEW_RESULTS: ${{ needs.osv-scanner-pr.outputs.new-results }}
-          OLD_RESULTS: ${{ needs.osv-scanner-pr.outputs.old-results }}
         run: |
           set -euo pipefail
           IFS=$'\n\t'
-          # printf is a bash builtin, so the (potentially very large) values are
-          # written to disk without hitting the ARG_MAX command-line limit.
-          printf '%s' "${NEW_RESULTS}" > "${RUNNER_TEMP}/new_results.json"
-          printf '%s' "${OLD_RESULTS}" > "${RUNNER_TEMP}/old_results.json"
-          # Fail if any vulnerability present in the new results is absent from
-          # the old results, i.e. the PR introduces it. Read via process
-          # substitution rather than a pipe so the rc assignment is not lost in
-          # a subshell, and use a fixed-string match for the exact vuln id.
-          rc=0
-          while read -r vid; do
-            if ! grep -qF -e "\"${vid}\"" "${RUNNER_TEMP}/old_results.json"; then
-              rc=1
-              >&2 echo "error: PR introduces new vulnerability ${vid} (see step 'scan > osv-scanner-pr > Run osv-scanner-reporter' for details)"
-            fi
-          done < <(jq -r '.results[]?.packages[]?.vulnerabilities[]?.id' "${RUNNER_TEMP}/new_results.json")
-          if [ "${rc}" -ne 0 ]; then
-            exit 1
+          # Print the vulnerabilities present in the new results but absent
+          # from the old results (by id or alias), i.e. introduced by the PR, as
+          # a table like the one from osv-scanner's reporter, with the columns
+          # the results give directly; print nothing if there are none. A jq
+          # failure (e.g. malformed results) aborts the step via set -e
+          # instead of being mistaken for "no new vulnerabilities".
+          old="${RUNNER_TEMP}/osv/old-results.json"
+          new="${RUNNER_TEMP}/osv/new-results.json"
+          # The scanner exits successfully without writing results when it
+          # finds no lockfiles (a failed scan without results already fails
+          # the reusable workflow), so a missing file means nothing was
+          # scanned: no new results means nothing to check, and no old
+          # results means every new vulnerability is introduced by the PR.
+          if [ ! -e "${new}" ]; then
+            echo "::notice::No OSV scan results for this PR (no lockfiles found), nothing to check."
+            exit 0
           fi
+          if [ ! -e "${old}" ]; then
+            old=/dev/null
+          fi
+          table="$(jq -r --slurpfile old "${old}" '
+            def pad($w): . + ((" " * ($w - length)) // "");
+            def rating:
+              if . == null or . == 0 then "Unknown"
+              elif . >= 9 then "Critical"
+              elif . >= 7 then "High"
+              elif . >= 4 then "Medium"
+              else "Low" end;
+            def form($n; $one; $many): if $n == 1 then $one else $many end;
+            ([ $old[0].results[]?.packages[]?.vulnerabilities[]?
+               | .id, .aliases[]? ]
+             | map({(.): true}) | add // {}) as $known
+            | [ .results[]?
+                | (.source.path | ltrimstr("/github/workspace/")) as $source
+                | .packages[]?
+                | .package as $package
+                | .groups[]?
+                | select(any(.ids[]; $known[.] | not))
+                | { ids,
+                    cvss: (.max_severity // ""),
+                    ecosystem: $package.ecosystem,
+                    name: $package.name,
+                    version: $package.version,
+                    $source } ]
+            | select(length > 0)
+            | sort_by(.ecosystem, .source, .name, .version, .ids[0])
+            | . as $rows
+            | ([ $rows[] | [.source, .name, .version] ] | unique | length) as $packages
+            | ([ $rows[] | .ecosystem ] | unique | length) as $ecosystems
+            | ([ $rows[] | .cvss | if . == "" then null else tonumber end | rating ]
+               | group_by(.) | map({key: .[0], value: length}) | from_entries) as $ratings
+            | [ ["OSV URL", "CVSS", "ECOSYSTEM", "PACKAGE", "VERSION", "SOURCE"] ]
+              + [ $rows[] | [ (.ids | map("https://osv.dev/" + .) | join("\n")),
+                              .cvss, .ecosystem, .name, .version, .source ] ]
+            | . as $table
+            | [ range(6) as $c | [ $table[][$c] | split("\n")[] | length ] | max ] as $widths
+            | ("+" + ([ $widths[] | "-" * (. + 2) ] | join("+")) + "+") as $border
+            | def line($cells): "| " + ([ range(6) as $c | $cells[$c] | pad($widths[$c]) ] | join(" | ")) + " |";
+              def row($cells):
+                ([ $cells[] | split("\n") | length ] | max) as $height
+                | range($height) as $i | line([ $cells[] | split("\n")[$i] // "" ]);
+              "Total \($packages) \(form($packages; "package"; "packages")) affected by \($rows | length) new \(form($rows | length; "vulnerability"; "vulnerabilities")) (\($ratings.Critical // 0) Critical, \($ratings.High // 0) High, \($ratings.Medium // 0) Medium, \($ratings.Low // 0) Low, \($ratings.Unknown // 0) Unknown) from \($ecosystems) \(form($ecosystems; "ecosystem"; "ecosystems")).",
+              "",
+              $border, row($table[0]), $border, ($table[1:][] | row(.)), $border
+            ' "${new}")"
+          if [ -z "${table}" ]; then
+            exit 0
+          fi
+          printf '\n%s\n' "${table}"
+          echo "::error::PR introduces one or more new vulnerabilities; see the table above. For more details, such as fixed versions, see the 'Run osv-scanner-reporter' step of the 'osv-scanner-pr / osv-scan' job in this run."
+          exit 1
